@@ -13,6 +13,7 @@
  *   POST /Sessions/{id}/Command                  { Name, Arguments } e.g. SetVolume, MoveUp
  *   POST /Sessions/{id}/Command/{name}           commands with no arguments, e.g. ToggleMute
  *   POST /Sessions/{id}/Playing/{command}        PlayPause, Stop, NextTrack, PreviousTrack, Seek
+ *   POST /Sessions/{id}/Message                  { Header, Text, TimeoutMs } a pop-up on the player's screen
  */
 
 const TICKS_PER_SECOND = 10_000_000; // Jellyfin measures time in 100-nanosecond "ticks"
@@ -78,6 +79,22 @@ export type SessionSummary = {
 	/** e.g. "Jellyfin Media Player · DESKTOP-PC · Alex (playing)". */
 	label: string;
 	canVolume: boolean;
+};
+
+/** One player in the Switch player dial's list. */
+export type PlayerChoice = {
+	/** Saved as the Default player when you pick it. */
+	deviceId: string;
+	sessionId: string;
+	/** Usually the device's name, made unique within the list (see uniqueNames). */
+	name: string;
+	user: string;
+	/** 2 = playing, 1 = paused, 0 = nothing loaded. */
+	activity: number;
+	/** What's on, e.g. "S1E3 · Pilot", or null. */
+	title: string | null;
+	/** Whether it can show a pop-up message (the dial's Identify tap). */
+	canMessage: boolean;
 };
 
 export type JellyfinUser = { id: string; name: string };
@@ -241,6 +258,73 @@ export function pickSession(
 	return candidates[0] ?? null;
 }
 
+/**
+ * The players the Switch player dial steps through, one per device.
+ *
+ * The order depends only on who and what each player is (priority users first, then by name),
+ * never on what it's doing. Ranking by "most recently active" is what makes automatic mode flip
+ * between two of your devices; a dial whose list reshuffled every couple of seconds would be just
+ * as bad, because you'd never know where one click to the right lands.
+ *
+ * @param keep A device to list even if "ignore other users" would hide it (the current default).
+ */
+export function playerChoices(sessions: RawSession[], priority: UserPriority = {}, keep = ""): PlayerChoice[] {
+	const preferred = new Set((priority.users ?? []).map(normId));
+	const isPreferred = (s: RawSession) => preferred.has(normId(s.UserId));
+	const hideOthers = !!priority.onlyUsers && preferred.size > 0;
+
+	// A device can have two sessions (two apps sharing an ID). List it once, as the session
+	// the other controls would drive if it were pinned.
+	const byDevice = new Map<string, RawSession>();
+	for (const s of sessions) {
+		if (!s.DeviceId || !meets(s, "control")) continue;
+		if (hideOthers && !isPreferred(s) && s.DeviceId !== keep) continue;
+		const seen = byDevice.get(s.DeviceId);
+		byDevice.set(s.DeviceId, seen ? pickSession([seen, s], s.DeviceId, priority)! : s);
+	}
+
+	// Sort first so the numbering of identical names ("Chrome 1", "Chrome 2") is stable too.
+	const list = [...byDevice.values()].sort(
+		(a, b) =>
+			(a.DeviceName ?? "").localeCompare(b.DeviceName ?? "") ||
+			displayName(a).localeCompare(displayName(b)) ||
+			a.DeviceId!.localeCompare(b.DeviceId!),
+	);
+	const names = uniqueNames(list);
+	return list
+		.map((s, i) => ({
+			deviceId: s.DeviceId!,
+			sessionId: s.Id,
+			name: names[i],
+			user: s.UserName ?? "",
+			activity: activity(s),
+			title: nowPlaying(s, 0)?.title ?? null,
+			canMessage: (s.SupportedCommands ?? []).includes("DisplayMessage"),
+			preferred: isPreferred(s),
+		}))
+		.sort((a, b) => Number(b.preferred) - Number(a.preferred) || a.name.localeCompare(b.name, undefined, { numeric: true }))
+		.map(({ preferred: _, ...choice }) => choice);
+}
+
+/**
+ * Names for a list of players, made unique. Usually that's the device's name ("DESKTOP-PC",
+ * "Living Room TV", or the browser for the web app), because that's what tells your devices
+ * apart, and app names all start "Jellyfin…", which the touch strip would cut off. If two devices
+ * share a name, the app's name is used instead; if that's the same too (two "Chrome"s), they're numbered.
+ */
+function uniqueNames(list: RawSession[]): string[] {
+	const clashes = (names: string[], name: string) => names.indexOf(name) !== names.lastIndexOf(name);
+	const base = list.map((s) => s.DeviceName || displayName(s));
+	const named = base.map((name, i) => (clashes(base, name) ? displayName(list[i]) : name));
+	const counts = new Map<string, number>();
+	return named.map((name) => {
+		if (!clashes(named, name)) return name;
+		const n = (counts.get(name) ?? 0) + 1;
+		counts.set(name, n);
+		return `${name} ${n}`;
+	});
+}
+
 type RawItem = {
 	Id: string;
 	Name?: string;
@@ -378,6 +462,15 @@ export class JellyfinClient {
 		const ticks = Math.max(0, Math.round(startSeconds * TICKS_PER_SECOND));
 		const query = `playCommand=PlayNow&itemIds=${encodeURIComponent(itemId)}&startPositionTicks=${ticks}`;
 		return this.request("POST", `/Sessions/${encodeURIComponent(sessionId)}/Playing?${query}`);
+	}
+
+	/**
+	 * Pop up a message on a player's screen. Without a timeout Jellyfin shows a dialog that someone
+	 * has to dismiss (in the middle of a film); with one it's a notice that goes away by itself.
+	 */
+	sendMessage(sessionId: string, header: string, text: string, timeoutMs = 5000): Promise<unknown> {
+		const body = { Header: header, Text: text, TimeoutMs: Math.max(1000, Math.round(timeoutMs)) };
+		return this.request("POST", `/Sessions/${encodeURIComponent(sessionId)}/Message`, body);
 	}
 
 	// ----- the user's lists -----------------------------------------------------------

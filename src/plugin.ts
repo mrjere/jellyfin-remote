@@ -3,6 +3,7 @@ import streamDeck from "@elgato/streamdeck";
 import { LibraryDial } from "./actions/library-dial";
 import { NavigateDial } from "./actions/navigate-dial";
 import { NowPlayingKey } from "./actions/now-playing-key";
+import { PlayersDial } from "./actions/players-dial";
 import { RemoteKey } from "./actions/remote-key";
 import { ScrubDial } from "./actions/scrub-dial";
 import { TracksDial } from "./actions/tracks-dial";
@@ -19,6 +20,7 @@ streamDeck.actions.registerAction(new ScrubDial());
 streamDeck.actions.registerAction(new TracksDial());
 streamDeck.actions.registerAction(new NavigateDial());
 streamDeck.actions.registerAction(new LibraryDial());
+streamDeck.actions.registerAction(new PlayersDial());
 streamDeck.actions.registerAction(new NowPlayingKey());
 streamDeck.actions.registerAction(new RemoteKey());
 

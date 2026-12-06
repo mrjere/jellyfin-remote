@@ -14,7 +14,7 @@ execSync(
 	"npx tsc src/jellyfin.ts --outDir test/out-client --module es2022 --target es2022 --moduleResolution bundler --skipLibCheck --types node",
 	{ stdio: "inherit" },
 );
-const { JellyfinClient, JellyfinError, pickSession, toPlayer } = await import("./out-client/jellyfin.js");
+const { JellyfinClient, JellyfinError, pickSession, playerChoices, toPlayer } = await import("./out-client/jellyfin.js");
 
 const KEY = "test-api-key";
 const minutesAgo = (m) => new Date(Date.now() - m * 60_000).toISOString();
@@ -319,4 +319,97 @@ test("play tells the player to start an item at an exact position", async () => 
 	await new JellyfinClient(base, KEY).play("tv", "film1", 3600);
 	assert.equal(last().method, "POST");
 	assert.equal(last().url, "/Sessions/tv/Playing?playCommand=PlayNow&itemIds=film1&startPositionTicks=36000000000");
+});
+
+// ----- v3.1: the Switch player dial ------------------------------------------------
+
+test("Switch player lists each controllable player once, priority users first, then by name", () => {
+	const list = playerChoices(SESSIONS, { users: [ALEX] });
+	assert.deepEqual(list.map((c) => c.deviceId), ["jmp-dev", "chrome-dev", "tv-dev", "phone-dev"], "no API session; Alex's app first");
+	assert.deepEqual(list.map((c) => c.name), ["DESKTOP-PC", "Chrome", "Living Room TV", "Phone"], "named by device, which fits the strip");
+	assert.equal(list[0].sessionId, "jmp");
+	assert.equal(list[0].user, "Alex");
+});
+
+test("Switch player shows what each player is doing", () => {
+	const byId = Object.fromEntries(playerChoices(SESSIONS).map((c) => [c.deviceId, c]));
+	assert.equal(byId["jmp-dev"].activity, 2);
+	assert.equal(byId["chrome-dev"].activity, 1);
+	assert.equal(byId["tv-dev"].activity, 0);
+});
+
+// The bug this dial is for: one user signed in on several devices.
+const SAME_USER = [
+	{ Id: "a", DeviceId: "jmp-desk", Client: "Jellyfin Media Player", DeviceName: "DESKTOP-PC", UserId: "aaaa1111", UserName: "Alex",
+	  LastActivityDate: minutesAgo(0), SupportsMediaControl: true, SupportedCommands: [...VOLUME_CMDS, "DisplayMessage"],
+	  NowPlayingItem: { Id: "e1", Name: "Pilot", Type: "Episode", IndexNumber: 1, ParentIndexNumber: 1 }, PlayState: { IsPaused: false } },
+	{ Id: "b", DeviceId: "jmp-lap", Client: "Jellyfin Media Player", DeviceName: "LAPTOP", UserId: "aaaa1111", UserName: "Alex",
+	  LastActivityDate: minutesAgo(1), SupportsMediaControl: true, SupportedCommands: VOLUME_CMDS,
+	  NowPlayingItem: { Id: "f1", Name: "Heat" }, PlayState: { IsPaused: false } },
+	{ Id: "c", DeviceId: "web-1", Client: "Jellyfin Web", DeviceName: "Chrome", UserId: "aaaa1111", UserName: "Alex",
+	  LastActivityDate: minutesAgo(2), SupportsMediaControl: true, SupportedCommands: VOLUME_CMDS },
+	{ Id: "d", DeviceId: "web-2", Client: "Jellyfin Web", DeviceName: "Chrome", UserId: "aaaa1111", UserName: "Alex",
+	  LastActivityDate: minutesAgo(3), SupportsMediaControl: true, SupportedCommands: VOLUME_CMDS },
+];
+
+test("automatic mode flips between your own devices as they report in (why the dial is needed)", () => {
+	const first = pickSession(SAME_USER, "", { users: [ALEX] });
+	const later = SAME_USER.map((s) => (s.Id === "b" ? { ...s, LastActivityDate: minutesAgo(-0.1) } : s)); // the laptop reports progress
+	assert.equal(first.Id, "a");
+	assert.equal(pickSession(later, "", { users: [ALEX] }).Id, "b");
+});
+
+test("the same app on two computers is named by computer; identical browsers are numbered", () => {
+	const names = playerChoices(SAME_USER).map((c) => c.name);
+	assert.deepEqual(names, ["Chrome 1", "Chrome 2", "DESKTOP-PC", "LAPTOP"]);
+});
+
+test("two apps on the same computer are named by app", () => {
+	const onePc = [
+		{ Id: "1", DeviceId: "d1", Client: "Jellyfin Media Player", DeviceName: "DESKTOP-PC", SupportsMediaControl: true },
+		{ Id: "2", DeviceId: "d2", Client: "Jellyfin Desktop", DeviceName: "DESKTOP-PC", SupportsMediaControl: true },
+	];
+	assert.deepEqual(playerChoices(onePc).map((c) => c.name), ["Jellyfin Desktop", "Jellyfin Media Player"]);
+});
+
+test("the list keeps its order when players start, stop or report in", () => {
+	const before = playerChoices(SAME_USER).map((c) => c.deviceId);
+	const shuffled = [...SAME_USER].reverse().map((s) => ({ ...s, LastActivityDate: minutesAgo(Math.random() * 10), NowPlayingItem: null }));
+	assert.deepEqual(playerChoices(shuffled).map((c) => c.deviceId), before);
+	assert.deepEqual(playerChoices(shuffled).map((c) => c.name), ["Chrome 1", "Chrome 2", "DESKTOP-PC", "LAPTOP"], "numbering doesn't swap either");
+});
+
+test("the title and whether a player can show a message are passed on", () => {
+	const desk = playerChoices(SAME_USER).find((c) => c.deviceId === "jmp-desk");
+	assert.equal(desk.title, "S1E1 · Pilot");
+	assert.equal(desk.canMessage, true);
+	assert.equal(playerChoices(SAME_USER).find((c) => c.deviceId === "jmp-lap").canMessage, false);
+});
+
+test("'ignore other users' hides their players from the dial, except the saved default", () => {
+	const hidden = playerChoices(SESSIONS, { users: [ALEX], onlyUsers: true });
+	assert.deepEqual(hidden.map((c) => c.deviceId), ["jmp-dev"]);
+	const kept = playerChoices(SESSIONS, { users: [ALEX], onlyUsers: true }, "tv-dev");
+	assert.deepEqual(kept.map((c) => c.deviceId), ["jmp-dev", "tv-dev"]);
+});
+
+test("a device with two sessions is listed once, as the session a pinned control would drive", () => {
+	const twice = [
+		{ Id: "old", DeviceId: "same", Client: "Jellyfin Web", DeviceName: "Edge", LastActivityDate: minutesAgo(30), SupportsMediaControl: true },
+		{ Id: "new", DeviceId: "same", Client: "Jellyfin Web", DeviceName: "Edge", LastActivityDate: minutesAgo(1), SupportsMediaControl: true,
+		  NowPlayingItem: { Id: "x" }, PlayState: { IsPaused: false } },
+	];
+	const list = playerChoices(twice);
+	assert.equal(list.length, 1);
+	assert.equal(list[0].sessionId, "new");
+	assert.equal(list[0].sessionId, pickSession(twice, "same").Id);
+});
+
+test("an identify message always has a timeout, so it never needs dismissing", async () => {
+	const c = new JellyfinClient(base, KEY);
+	await c.sendMessage("tv", "Jellyfin Remote", "This is TV.", 4000);
+	assert.equal(last().url, "/Sessions/tv/Message");
+	assert.deepEqual(last().body, { Header: "Jellyfin Remote", Text: "This is TV.", TimeoutMs: 4000 });
+	await c.sendMessage("tv", "H", "T", 0);
+	assert.equal(last().body.TimeoutMs, 1000, "a zero timeout would mean a dialog someone has to close");
 });
