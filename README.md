@@ -8,13 +8,15 @@ It uses Jellyfin's built-in remote control API, so there is nothing to install o
 
 ## Features
 
-- **Five dial controls** for volume, seeking, subtitles and audio tracks, menu navigation, and Continue
-  Watching, each with a live readout on the touch strip
+- **Six dial controls** for volume, seeking, subtitles and audio tracks, menu navigation, Continue
+  Watching and switching players, each with a live readout on the touch strip
 - **Now Playing key** that shows the poster of whatever is on
 - **Remote button key** that can be set to any of 20 commands, from play/pause to fullscreen
 - **Resume after Stop**: plays the top item in Continue Watching from where you left off
 - **Browse and play** from Continue Watching or Next Up without picking up a remote
 - **Control any player on the server**, including other users' sessions
+- **Switch player dial** to choose which device the deck controls, with a tap that pops up a message on
+  a device so you can tell which one it is
 - **Pin each control to its own player**, or have them all follow one shared default
 - **Priority users**, so automatic player selection picks your own sessions first
 - **One-time setup**: the server address and API key are entered once and shared by every control
@@ -56,9 +58,16 @@ You only do this once. Every other Jellyfin Remote control you add uses the same
 | **Subtitles & audio** | Step through subtitles | Next audio track | Subtitles off / back on | Next audio track |
 | **Navigate menus** | Left / right. Press and turn: up / down | OK | Back | Home |
 | **Continue watching** | Choose an item | Play from where you left off | Switch between Continue Watching and Next Up | Play from the start |
+| **Switch player** | Choose a player | Control it | Pop up a message on it, to see which device it is | Back to Automatic |
 
 On **Navigate menus**, a press only counts as OK if you let go without turning. This stops a
 press-and-turn from selecting something by accident.
+
+On **Switch player**, turning only shows a player; nothing changes until you press. If you don't
+press, the strip goes back to the player in use after 10 seconds. Players are named after their
+device (such as `DESKTOP-PC` or `Living Room TV`) and kept in a fixed order, so the same number of
+clicks always lands on the same device. Two identical names, such as two browsers both called
+`Chrome`, are numbered: tap the strip to see which is which.
 
 ### Keys
 
@@ -91,14 +100,15 @@ that user's Continue Watching from where they left off.
 | Continue watching | Starts on Continue Watching or Next Up |
 | Remote button | Which command it sends |
 
-Every control also has a **Player** setting (see below).
+Every control except Switch player also has a **Player** setting (see below).
 
 ## Choosing which player a control uses
 
 Each control picks a player in this order:
 
 1. **Player** on that control, if you've pinned one
-2. **Default player** in the shared settings, if set
+2. **Default player** in the shared settings, if set. The **Switch player** dial changes this setting,
+   so every control that follows it switches at once
 3. **Automatic**, which tries a priority user's player first (even if paused), then anything
    that's playing, then the most recently used player
 
@@ -107,6 +117,11 @@ picking someone else's session.
 
 For example, a volume dial in your gaming profile can stay pinned to your desktop app, while a
 separate cinema profile follows the default player on the TV.
+
+If one account is signed in on several devices, Automatic can swap between them. Each player
+reports in every few seconds, and when two are equally busy the one that reported most recently
+wins, so the choice can change from one turn of a dial to the next. Use the Switch player dial, or
+set a Default player, to choose one.
 
 ## Troubleshooting
 
@@ -125,9 +140,11 @@ can't trigger it. Use Jellyfin Media Player on that machine, or open the browser
 begin with. For Edge on Windows:
 `msedge.exe --start-fullscreen http://your-server:8096`
 
-**The wrong player is being controlled.**
-An admin API key can see every session on the server, including other people's. Set a Default player,
-pin the control to a player, or add yourself as a priority user.
+**The wrong player is being controlled, or it keeps changing.**
+An admin API key can see every session on the server, including other people's, and on Automatic two
+of your own devices can take turns (see [Choosing which player a control uses](#choosing-which-player-a-control-uses)).
+Use the Switch player dial or set a Default player, pin the control to a player, or add yourself as
+a priority user.
 
 **Something else.**
 The plugin writes logs to the `logs` folder inside the plugin's folder:
@@ -167,10 +184,10 @@ src/
   actions/        One file per control, plus base.ts (what they share) and look.ts (colours).
   plugin.ts       Registers the controls and loads the shared settings.
 scripts/
-  build-ui.mjs    Generates the seven settings pages from one template.
+  build-ui.mjs    Generates the eight settings pages from one template.
 com.jere.jellyfin-remote.sdPlugin/
   manifest.json   The controls, their icons and what each gesture does.
-  layouts/        The touch strip layout the dial controls share.
+  layouts/        Touch strip layouts: panel.json for most dials, players.json for Switch player.
   imgs/           Icons for the keys, dials and touch strip.
   ui/             Generated settings pages (don't edit by hand).
 test/             Tests against a fake Jellyfin server, plus tests for the pure helpers.

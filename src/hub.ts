@@ -16,6 +16,8 @@ import {
 	Need,
 	pickSession,
 	Player,
+	PlayerChoice,
+	playerChoices,
 	RawSession,
 	toPlayer,
 	Tracks,
@@ -128,16 +130,43 @@ class Hub {
 		this.soonTimer = setTimeout(() => void this.refresh(), ms);
 	}
 
+	/** Whether the server is set up and answering, as of the last poll. */
+	get serverStatus(): Status {
+		return this.status;
+	}
+
 	/**
 	 * The player a control should drive: its own pick, else the shared default player,
 	 * else automatic (priority users first, then whatever's playing).
 	 */
 	resolve(deviceId: string | undefined, need: Need): { player: Player | null; status: Status } {
+		return this.resolveTarget(deviceId || this.global.defaultDeviceId || "", need);
+	}
+
+	/** The player for exactly this device, without falling back to the shared default. "" = automatic. */
+	resolveTarget(target: string, need: Need): { player: Player | null; status: Status } {
 		if (this.status !== "ok") return { player: null, status: this.status };
-		const target = deviceId || this.global.defaultDeviceId || "";
-		const priority = { users: this.global.users, onlyUsers: this.global.onlyUsers };
-		const session = pickSession(this.sessions, target, priority, need);
+		const session = pickSession(this.sessions, target, this.priority, need);
 		return session ? { player: toPlayer(session, this.fetchedAt), status: "ok" } : { player: null, status: "noPlayer" };
+	}
+
+	/** The players the Switch player dial steps through. The current default is always listed if connected. */
+	choices(): PlayerChoice[] {
+		return playerChoices(this.sessions, this.priority, this.global.defaultDeviceId);
+	}
+
+	/**
+	 * Change the shared Default player ("" = automatic) and save it, exactly as if it had been
+	 * picked in a settings page. Every control that follows the default redraws straight away.
+	 */
+	async setDefaultPlayer(deviceId: string): Promise<void> {
+		this.global = { ...this.global, defaultDeviceId: deviceId };
+		await streamDeck.settings.setGlobalSettings(this.global);
+		for (const listener of this.listeners) listener();
+	}
+
+	private get priority() {
+		return { users: this.global.users, onlyUsers: this.global.onlyUsers };
 	}
 
 	/** The latest sessions, for the settings dropdowns. */
